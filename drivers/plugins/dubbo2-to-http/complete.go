@@ -191,6 +191,7 @@ func send(client *Client, scheme string, node eocontext.INode, timeOut time.Dura
 	log.Debug("node: ", addr)
 	resBody, err := client.dial(addr, timeOut)
 	if err != nil {
+		// 被动失败在这里记录一次，Complete 的重试循环不再重复调用 node.Down()。
 		node.Down()
 		return nil, err
 	}

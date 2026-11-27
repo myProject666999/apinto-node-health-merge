@@ -17,6 +17,13 @@ import (
 	"github.com/valyala/fasthttp"
 )
 
+// ProxyTimeout 执行上游请求。与 fasthttp.HostClient 不同，该函数在失败时
+// 记录一次被动失败信号（node.Down()），调用方不要重复记录。
+//
+// 之所以留在这一层：gRPC-to-http 的 complete.go 直接调用本函数且自身不调用
+// node.Down()，若改为由各调用方负责，该链路会漏计；而 http-router 的
+// HttpContext.SendTo 与 complete.go 都会看到同一个错误，删去 complete.go 里的
+// 重复调用即可。
 func ProxyTimeout(scheme string, host string, node eocontext.INode, req *fasthttp.Request, resp *fasthttp.Response, timeout time.Duration) error {
 	addr := fmt.Sprintf("%s://%s", scheme, node.Addr())
 	err := defaultClient.ProxyTimeout(addr, host, req, resp, timeout)

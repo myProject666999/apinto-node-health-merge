@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"fmt"
+
 	"github.com/eolinker/eosc/eocontext"
 )
 
@@ -17,30 +18,40 @@ const (
 	Leave = eocontext.Leave
 )
 
+// INode 服务发现节点。
+//
+// Down 表示被动发送失败，ProbeFail/ProbeSuccess 表示主动健康探测结果，
+// 两种信号在节点持有的健康状态机内合并计数。
 type INode interface {
 	IP() string
 	ID() string
 	Addr() string
 	Port() int
 	Status() NodeStatus
+	// Up 兼容旧接口，等价于一次探测成功。
 	Up()
+	// Down 记录一次被动发送失败。
 	Down()
 	Leave()
+	// ProbeSuccess 记录一次主动探测成功。
+	ProbeSuccess()
+	// ProbeFail 记录一次主动探测失败。
+	ProbeFail()
+	// Snapshot 返回健康状态机快照，供诊断与测试使用。
+	Snapshot() HealthSnapshot
 }
-type _INodeStatusCheck interface {
-	status(status NodeStatus) NodeStatus
-}
+
 type _BaseNode struct {
 	id   string
 	ip   string
 	port int
 
-	status        NodeStatus
-	statusChecker _INodeStatusCheck
+	health *NodeHealth
 }
 
-func newBaseNode(id string, ip string, port int, statusChecker _INodeStatusCheck) *_BaseNode {
-	return &_BaseNode{id: id, ip: ip, port: port, status: Running, statusChecker: statusChecker}
+func newBaseNode(id string, ip string, port int, policy HealthPolicy, enabled bool, clock Clock) *_BaseNode {
+	health := newNodeHealth(id, policy, clock, enabled)
+	return &_BaseNode{id: id, ip: ip, port: port, health: health}
 }
 
 func (n *_BaseNode) ID() string {
@@ -56,8 +67,7 @@ func (n *_BaseNode) Port() int {
 }
 
 func (n *_BaseNode) Status() eocontext.NodeStatus {
-
-	return n.statusChecker.status(n.status)
+	return n.health.Status()
 }
 
 // Addr 返回节点地址
@@ -68,19 +78,31 @@ func (n *_BaseNode) Addr() string {
 	return fmt.Sprintf("%s:%d", n.ip, n.port)
 }
 
-// Up 将节点状态置为运行中
+// Up 将节点状态置为运行中（兼容旧接口，等价于一次探测成功）。
 func (n *_BaseNode) Up() {
-	n.status = Running
+	n.health.Up()
 }
 
-// Down 将节点状态置为不可用
+// Down 记录一次被动发送失败。
 func (n *_BaseNode) Down() {
-	n.status = Down
+	n.health.PassiveFail()
 }
 
-// Leave 将节点状态置为离开
+// Leave 将节点状态置为离开，不参与健康计数。
 func (n *_BaseNode) Leave() {
-	n.status = Leave
+	n.health.Leave()
+}
+
+func (n *_BaseNode) ProbeSuccess() {
+	n.health.ProbeSuccess()
+}
+
+func (n *_BaseNode) ProbeFail() {
+	n.health.ProbeFail()
+}
+
+func (n *_BaseNode) Snapshot() HealthSnapshot {
+	return n.health.Snapshot()
 }
 
 // Attrs 属性集合

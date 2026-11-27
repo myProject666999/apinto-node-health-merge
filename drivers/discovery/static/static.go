@@ -31,6 +31,9 @@ type static struct {
 // Start 开始服务发现
 func (s *static) Start() error {
 
+	if err := s.cfg.Validate(); err != nil {
+		return err
+	}
 	s.isRunning = true
 	if s.handler != nil {
 		return nil
@@ -40,25 +43,41 @@ func (s *static) Start() error {
 	return nil
 }
 
-// Reset 重置静态服务发现实例配置
+// Reset 重置静态服务发现实例配置。
+//
+// 先校验再提交：校验或生效失败时 s.cfg、正在运行的探测器与节点状态都保持原样，
+// 因此同一份配置可以重试。s.cfg 只在新配置成功生效后才替换。
 func (s *static) Reset(conf interface{}, workers map[eosc.RequireId]eosc.IWorker) error {
 	cfg, ok := conf.(*Config)
 	if !ok {
 		return fmt.Errorf("need %s,now %s:%w", config.TypeNameOf((*Config)(nil)), config.TypeNameOf(conf), errorStructType)
 	}
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
 
 	if reflect.DeepEqual(cfg, s.cfg) {
 		return nil
 	}
-	s.cfg = cfg
 
 	if s.isRunning {
 		ck := s.handler
 		if ck != nil {
-			return ck.reset(cfg)
+			if err := ck.reset(cfg); err != nil {
+				return err
+			}
+			s.cfg = cfg
+			return nil
 		}
-		return s.Start()
+		previous := s.cfg
+		s.cfg = cfg
+		if err := s.Start(); err != nil {
+			s.cfg = previous
+			return err
+		}
+		return nil
 	}
+	s.cfg = cfg
 	return nil
 }
 

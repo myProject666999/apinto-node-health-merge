@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -53,7 +54,6 @@ func (h *HTTPCheck) doCheckLoop(nodes discovery.INodes) {
 		return
 	}
 	ticker := time.NewTicker(h.config.Period)
-	//timer := time.NewTimer(h.config.Period)
 
 	defer ticker.Stop()
 	for {
@@ -74,37 +74,71 @@ func (h *HTTPCheck) Stop() {
 
 }
 
-// check 对待检查的节点集合进行检测，入参：nodes map[agentID][nodeID]*checkNode
+// check 对待检查的节点集合进行检测。
+//
+// 探测结果只有在探测器仍然存活时才计入节点：Stop 之后返回的旧结果，
+// 无论成功还是因取消而失败，都不会写入任何节点。
 func (h *HTTPCheck) check(nodes discovery.INodes) {
-
-	/*对每个节点地址进行检测
-	成功则将属于该地址的所有节点的状态都置于可运行，并从HTTPCheck维护的待检测节点列表中移除
-	失败则下次定时检查再进行检测
-	*/
+	if h.ctx.Err() != nil {
+		return
+	}
+	client := &http.Client{Timeout: h.config.Timeout}
 	for _, ns := range nodes.All() {
-		//if ns.Status() != discovery.Down {
-		//	continue
-		//}
+		if h.ctx.Err() != nil {
+			return
+		}
 		uri := fmt.Sprintf("%s://%s/%s", h.config.Protocol, strings.TrimSuffix(ns.Addr(), "/"), strings.TrimPrefix(h.config.URL, "/"))
-		h.client.Timeout = h.config.Timeout
-		request, err := http.NewRequest(h.config.Method, uri, nil)
+		request, err := http.NewRequestWithContext(h.ctx, h.config.Method, uri, nil)
 		if err != nil {
-			log.Error(err)
-			ns.Down()
+			log.Error(sanitizeProbeError(err, h.config.Protocol, ns.Addr(), h.config.URL))
+			h.probeFailed(ns)
 			continue
 		}
-		resp, err := h.client.Do(request)
+		resp, err := client.Do(request)
 		if err != nil {
-			log.Error(err)
-			ns.Down()
+			// 探测器被停止导致的取消错误不计入节点。
+			if h.ctx.Err() != nil {
+				continue
+			}
+			log.Error(sanitizeProbeError(err, h.config.Protocol, ns.Addr(), h.config.URL))
+			h.probeFailed(ns)
 			continue
 		}
 		resp.Body.Close()
-		if h.config.SuccessCode != resp.StatusCode {
-			log.Error(err)
-			ns.Down()
+		// 旧探测器在 Stop 之后返回的结果不计入任何节点。
+		if h.ctx.Err() != nil {
 			continue
 		}
-		ns.Up()
+		if h.config.SuccessCode != resp.StatusCode {
+			log.Errorf("node %s health check unexpected status code: got %d, want %d", ns.Addr(), resp.StatusCode, h.config.SuccessCode)
+			h.probeFailed(ns)
+			continue
+		}
+		h.probeSuccess(ns)
 	}
+}
+
+func (h *HTTPCheck) probeFailed(node discovery.INode) {
+	node.ProbeFail()
+}
+
+func (h *HTTPCheck) probeSuccess(node discovery.INode) {
+	node.ProbeSuccess()
+}
+
+// sanitizeProbeError 只保留 scheme、节点地址与路径，丢弃可能带令牌的 query。
+func sanitizeProbeError(err error, scheme, addr, rawPath string) string {
+	reason := err.Error()
+	if urlErr, ok := err.(*url.Error); ok {
+		if urlErr.Err != nil {
+			reason = urlErr.Err.Error()
+		} else {
+			reason = urlErr.Error()
+		}
+	}
+	path := rawPath
+	if u, parseErr := url.Parse(rawPath); parseErr == nil {
+		path = u.Path
+	}
+	return fmt.Sprintf("health check %s://%s/%s failed: %s", scheme, addr, strings.TrimPrefix(path, "/"), reason)
 }

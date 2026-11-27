@@ -35,6 +35,8 @@ type IAppContainer interface {
 	Reset(info map[string][]NodeInfo)
 	GetApp(id string) (IAppAgent, bool)
 	Keys() []string
+	// SetClock 注入可替换时钟，供测试控制时间。
+	SetClock(clock Clock)
 }
 
 type appContainer struct {
@@ -42,14 +44,13 @@ type appContainer struct {
 	nodes         eosc.Untyped[string, INode]
 	apps          map[string]*_AppAgent
 	isHealthCheck int32
+	healthPolicy  HealthPolicy
+	clock         Clock
 }
 
-func (ac *appContainer) status(status NodeStatus) NodeStatus {
-
-	if atomic.LoadInt32(&ac.isHealthCheck) > 0 {
-		return status
-	}
-	return Running
+// nodeHealthEnabled 报告当前是否记录健康事件。
+func (ac *appContainer) nodeHealthEnabled() bool {
+	return atomic.LoadInt32(&ac.isHealthCheck) > 0
 }
 
 func (ac *appContainer) SetHealthCheck(isHealthCheck bool) {
@@ -57,7 +58,37 @@ func (ac *appContainer) SetHealthCheck(isHealthCheck bool) {
 		atomic.StoreInt32(&ac.isHealthCheck, 1)
 	} else {
 		atomic.StoreInt32(&ac.isHealthCheck, 0)
+	}
+	enabled := isHealthCheck
+	for _, n := range ac.nodes.List() {
+		if node, ok := n.(*_BaseNode); ok {
+			node.health.SetEnabled(enabled)
+		}
+	}
+}
 
+// SetHealthPolicy 更新健康状态机策略，并应用到已存在的节点。
+func (ac *appContainer) SetHealthPolicy(policy HealthPolicy) {
+	normalized := normalizeHealthPolicy(policy)
+	ac.lock.Lock()
+	ac.healthPolicy = normalized
+	ac.lock.Unlock()
+	for _, n := range ac.nodes.List() {
+		if node, ok := n.(*_BaseNode); ok {
+			node.health.SetPolicy(normalized)
+		}
+	}
+}
+
+// SetClock 注入时钟。节点与健康状态机都从它读取当前时间。
+func (ac *appContainer) SetClock(clock Clock) {
+	ac.lock.Lock()
+	ac.clock = clock
+	ac.lock.Unlock()
+	for _, n := range ac.nodes.List() {
+		if node, ok := n.(*_BaseNode); ok {
+			node.health.setClock(clock)
+		}
 	}
 }
 

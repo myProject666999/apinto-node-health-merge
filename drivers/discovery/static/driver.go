@@ -9,7 +9,9 @@ import (
 
 // Create 创建静态服务发现驱动的实例
 func Create(id, name string, cfg *Config, workers map[eosc.RequireId]eosc.IWorker) (eosc.IWorker, error) {
-
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 	s := &static{
 		WorkerBase: drivers.Worker(id, name),
 		services:   discovery.NewAppContainer(),

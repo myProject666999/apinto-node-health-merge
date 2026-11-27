@@ -84,11 +84,12 @@ func (h *HttpComplete) Complete(org eocontext.EoContext) error {
 			ctx.Response().SetBody([]byte(err.Error()))
 			return err
 		}
+		// HttpContext.SendTo 内部经 fasthttp_client.ProxyTimeout 已经记录过一次
+		// 被动失败，这里不再调用 node.Down()，避免同一错误被计两次。
 		lastErr = ctx.SendTo(scheme, node, balanceTimeout)
 		if lastErr == nil {
 			return nil
 		}
-		node.Down()
 		log.Error("http upstream send error: ", lastErr)
 	}
 
